@@ -24,13 +24,28 @@ load errors until both are running.
 - Ports **4317** (API) and **3000** (app) free, or use the alternatives in
   [Port already in use?](#port-already-in-use)
 
-### Step 1 — Get the code
+### Step 1 — Get the code and go into the folder
 
-Unzip the project folder, then move into it:
+First get the project onto your machine — either unzip the shared zip, or
+clone the repository:
 
 ```sh
-cd switchback-booking-workspace   # the folder containing this README
+git clone <repository-url>    # if you received a zip instead, unzip it
 ```
+
+Then **move into the folder you just cloned/unzipped** — this is the folder
+containing this README, `package.json` and `mock-api.mjs` (its name depends
+on how you got the code, e.g. `Switchback` or `SwitchBack`):
+
+```sh
+cd SwitchBack    # ← checkout / enter the cloned folder FIRST
+```
+
+> ⚠️ Every step below assumes you are inside that folder. If a command
+> says "file not found" (e.g. `mock-api.mjs`), you're probably still in
+> your home/downloads directory — run `pwd` and `ls`; you should see
+> `package.json` and `mock-api.mjs` listed. `cd` into the project folder
+> and try again. Open **both** terminals inside this folder too.
 
 ### Step 2 — Start the API (Terminal 1)
 
