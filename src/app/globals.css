@@ -1,0 +1,118 @@
+@import "tailwindcss";
+
+/* design tokens - utilities like bg-pine-950 / bg-page come from these */
+@theme {
+  --color-page: #f2f3ec;
+  --color-card: #ffffff;
+  --color-line: #dde2d3;
+  --color-line-soft: #e7eadf;
+
+  --color-pine-950: #0d241b;
+  --color-pine-900: #123023;
+  --color-pine-800: #1b4630;
+  --color-pine-700: #276b4b;
+  --color-ink: #14241b;
+  --color-muted: #637066;
+
+  --color-lime-accent: #c8f04e;
+  --color-lime-soft: #eef8d8;
+
+  --color-confirmed-bg: #dff3e3;
+  --color-confirmed-text: #14663a;
+  --color-pending-bg: #faebc9;
+  --color-pending-text: #8a5a12;
+  --color-cancelled-bg: #e8eae4;
+  --color-cancelled-text: #5f6a62;
+
+  --color-danger: #b3261e;
+  --color-danger-bg: #fdecea;
+  --color-amber-bar: #b26a00;
+
+  --font-sans: var(--font-geist-sans), ui-sans-system, system-ui, sans-serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, monospace;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background-color: var(--color-page);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* same focus ring everywhere so keyboard users can always see where they are */
+:focus-visible {
+  outline: 2px solid var(--color-pine-800);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+::selection {
+  background: var(--color-lime-accent);
+  color: var(--color-pine-950);
+}
+
+/* skeleton pulse (turned off under reduced motion below) */
+@keyframes skeleton-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.skeleton-bar {
+  animation: skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes sheet-in {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.sheet-panel {
+  animation: sheet-in 0.18s ease-out;
+}
+
+.sheet-backdrop {
+  animation: fade-in 0.15s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .sheet-panel,
+  .sheet-backdrop {
+    animation: none;
+  }
+  .skeleton-bar {
+    animation: none;
+    opacity: 0.6;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+  }
+}
