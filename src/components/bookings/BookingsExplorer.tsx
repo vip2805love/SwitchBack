@@ -64,6 +64,9 @@ export function BookingsExplorer({
   const [query, setQuery] = useState<Required<BookingQuery>>(() =>
     parseBookingsQuery(new URLSearchParams(searchParams.toString())),
   );
+  // Keep the latest query in a ref as well: debounce timers and in-flight
+  // fetches must read the current state, not the render they started in.
+  const queryRef = useRef(query);
   const queryKey = serialiseBookingsQuery(query);
 
   // Real Next navigations (link clicks etc.) do change the hook - adopt
@@ -76,14 +79,18 @@ export function BookingsExplorer({
   useEffect(() => {
     if (hookKey !== lastHookKeyRef.current) {
       lastHookKeyRef.current = hookKey;
-      setQuery(parseBookingsQuery(new URLSearchParams(hookKey)));
+      const parsed = parseBookingsQuery(new URLSearchParams(hookKey));
+      queryRef.current = parsed;
+      setQuery(parsed);
     }
   }, [hookKey]);
 
   // Back/Forward: take whatever the URL says now.
   useEffect(() => {
     function onPopState() {
-      setQuery(parseBookingsQuery(new URLSearchParams(window.location.search)));
+      const parsed = parseBookingsQuery(new URLSearchParams(window.location.search));
+      queryRef.current = parsed;
+      setQuery(parsed);
     }
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -94,14 +101,19 @@ export function BookingsExplorer({
   const [loading, setLoading] = useState(false);
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [searchInput, setSearchInput] = useState(query.q);
-  // Tab counts scoped to the selected tour (the API only sends global ones).
+  // Tab counts scoped to the current search/tour (the API only sends global ones).
   const [scopedCounts, setScopedCounts] = useState<BookingListResponse["counts"] | null>(null);
 
   const runnerRef = useRef(new LatestRequestRunner());
   const scopedRunnerRef = useRef(new LatestRequestRunner());
   const requestedKeyRef = useRef<string>(queryKey);
+  // The `total` of the list request for a query key. The tab-count
+  // effect reuses it for the selected status instead of sending the
+  // exact same request a second time.
+  const listTotalRef = useRef<{ key: string; total: Promise<number> } | null>(
+    initialData ? { key: queryKey, total: Promise.resolve(initialData.total) } : null,
+  );
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const skipNextDebounceSyncRef = useRef(false);
 
   const tourById = useMemo(() => {
     const map = new Map<string, Tour>();
@@ -113,11 +125,22 @@ export function BookingsExplorer({
 
   const updateQuery = useCallback(
     (patch: Partial<Required<BookingQuery>>, resetPage = true) => {
+      // A filter click can land while the search debounce is still pending.
+      // Flush the typed search into this update instead of letting the
+      // timer fire later with a stale copy of the query and undo the filter.
+      let effectivePatch = patch;
+      if (debounceRef.current !== null && patch.q === undefined) {
+        clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+        effectivePatch = { ...patch, q: searchInput.trim() };
+      }
+      const previous = queryRef.current;
       const next: Required<BookingQuery> = {
-        ...query,
-        ...patch,
-        page: resetPage ? 1 : (patch.page ?? query.page),
+        ...previous,
+        ...effectivePatch,
+        page: resetPage ? 1 : (effectivePatch.page ?? previous.page),
       };
+      queryRef.current = next;
       setQuery(next);
       const qs = serialiseBookingsQuery(next);
       // pushState, not router.replace: replace refetched the whole page
@@ -127,39 +150,57 @@ export function BookingsExplorer({
       // and no server round-trip - the fetch effect below does the work.
       window.history.pushState(window.history.state, "", qs ? `${pathname}?${qs}` : pathname);
     },
-    [pathname, query],
+    [pathname, searchInput],
   );
 
   /* ---------------- Search input (debounced) ---------------- */
 
-  // Follow external URL changes (Back/Forward, clear), but not while
-  // the user is mid-typing - that's what the skip flag is for.
+  // Follow external URL changes (Back/Forward, clear), but leave the
+  // input alone while it already holds what was committed (including a
+  // trailing space the user is still typing).
   useEffect(() => {
-    if (skipNextDebounceSyncRef.current) {
-      skipNextDebounceSyncRef.current = false;
-      return;
-    }
-    setSearchInput((prev) => (prev === query.q ? prev : query.q));
+    setSearchInput((prev) => (prev.trim() === query.q ? prev : query.q));
   }, [query.q]);
 
   function onSearchChange(value: string) {
     setSearchInput(value);
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => {
-      skipNextDebounceSyncRef.current = true;
+      debounceRef.current = null;
       updateQuery({ q: value.trim() });
     }, 250);
   }
 
   function clearSearch() {
-    if (debounceRef.current) clearTimeout(debounceRef.current);
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
     setSearchInput("");
-    skipNextDebounceSyncRef.current = true;
     updateQuery({ q: "" });
     // The × button unmounts when the input empties - put focus back
     // in the box instead of dropping it on <body>.
     document.getElementById("booking-search")?.focus();
   }
+
+  function clearFilters() {
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    setSearchInput("");
+    // Only push a history entry when the URL actually had filters;
+    // sorting and the rest of the history stack stay untouched.
+    if (queryRef.current.q || queryRef.current.status || queryRef.current.tour) {
+      updateQuery({ q: "", status: "", tour: "" });
+    }
+    document.getElementById("booking-search")?.focus();
+  }
+
+  // Only status/tour count as "filters" for the toolbar button: a search
+  // on its own already has the × in the search box. When a filter is on,
+  // the button still clears the search along with it.
+  const hasActiveFilters = Boolean(query.status || query.tour);
 
   useEffect(() => {
     const runner = runnerRef.current;
@@ -179,13 +220,27 @@ export function BookingsExplorer({
       setLoading(true);
       setError(null);
       try {
-        const result = await runnerRef.current.run((signal) =>
+        const request = runnerRef.current.run((signal) =>
           getBookings(forQuery, signal),
         );
+        listTotalRef.current = {
+          key,
+          total: request.then((r) => {
+            if (r === null) throw new Error("superseded");
+            return r.total;
+          }),
+        };
+        // Nobody may be waiting on it; don't report its failure as unhandled.
+        listTotalRef.current.total.catch(() => {});
+        const result = await request;
         if (result === null) return; // superseded — newest request wins
+        // The query may have moved on before the effect for it started
+        // the next fetch; never paint a response for an old query.
+        if (serialiseBookingsQuery(queryRef.current) !== key) return;
         setData(result);
       } catch (err) {
         if (requestedKeyRef.current !== key) return;
+        if (serialiseBookingsQuery(queryRef.current) !== key) return;
         setError(
           err instanceof Error && err.message
             ? err.message
@@ -229,18 +284,26 @@ export function BookingsExplorer({
         sort: "newest",
         page: 1,
       };
+      queryRef.current = unfiltered;
       setQuery(unfiltered);
       void fetchForQuery(unfiltered, serialiseBookingsQuery(unfiltered));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [createdId]);
 
-  // The API always sends global counts, so with a tour picked the tabs
-  // would still say "All 36" while the list shows that tour's 6 guests.
-  // Fetch the per-status totals for the selected tour and show those.
+  // The API always sends global counts, so with a tour picked or a search
+  // typed the tabs would still say "All 36 · Pending 8" while the list
+  // shows 6 guests, or none at all. Fetch the per-status totals for the
+  // current search + tour and show those. The status filter itself is left
+  // out on purpose: each tab says what you'd get by clicking it.
+  // The selected status's count is the list's own total, so that one is
+  // taken from the list request (this effect runs after the fetch effect
+  // above has started it) rather than fetched twice.
   useEffect(() => {
     const tourId = query.tour;
-    if (!tourId) {
+    const q = query.q;
+    if (!tourId && !q) {
+      scopedRunnerRef.current.cancel();
       setScopedCounts(null);
       return;
     }
@@ -249,10 +312,21 @@ export function BookingsExplorer({
       try {
         const totals = await scopedRunnerRef.current.run(async (signal) => {
           const statuses = ["Confirmed", "Pending", "Cancelled"] as const;
-          const pages = await Promise.all(
-            statuses.map((status) => getBookings({ tour: tourId, status, page: 1 }, signal)),
+          const current = queryRef.current;
+          const shared = listTotalRef.current;
+          const fetchTotal = (status: (typeof statuses)[number]) =>
+            getBookings({ q, tour: tourId, status, page: 1 }, signal).then((p) => p.total);
+          return Promise.all(
+            statuses.map((status) =>
+              status === current.status &&
+              shared !== null &&
+              shared.key === serialiseBookingsQuery(current)
+                ? // Same request as the list - reuse it; only fetch
+                  // separately if the list request was cancelled.
+                  shared.total.catch(() => fetchTotal(status))
+                : fetchTotal(status),
+            ),
           );
-          return pages.map((p) => p.total);
         });
         if (!totals) return;
         const confirmed = totals[0] ?? 0;
@@ -268,7 +342,7 @@ export function BookingsExplorer({
         // Tab counts just stay blank - the list itself reports load errors.
       }
     })();
-  }, [query.tour]);
+  }, [query.tour, query.q]);
 
   /* ---------------- Derived paging ---------------- */
 
@@ -278,8 +352,8 @@ export function BookingsExplorer({
   const rangeStart = total === 0 ? 0 : (currentPage - 1) * (data?.pageSize ?? 8) + 1;
   const rangeEnd = Math.min(total, currentPage * (data?.pageSize ?? 8));
   const pages = pageWindow(currentPage, totalPages);
-  // No tour picked: the API's global counts. Tour picked: that tour's own.
-  const counts = query.tour ? (scopedCounts ?? undefined) : data?.counts;
+  // No search/tour: the API's global counts. Otherwise the scoped ones.
+  const counts = query.tour || query.q ? (scopedCounts ?? undefined) : data?.counts;
 
   function dismissBanner() {
     setBannerDismissed(true);
@@ -415,6 +489,17 @@ export function BookingsExplorer({
               <ChevronDown aria-hidden="true" className="pointer-events-none absolute top-1/2 right-3 h-4 w-4 -translate-y-1/2 text-muted" />
             </div>
           </div>
+
+          {hasActiveFilters ? (
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-line bg-card px-3.5 py-2.5 text-sm font-semibold text-ink transition-colors hover:bg-page"
+            >
+              <X aria-hidden="true" className="h-4 w-4" />
+              Clear filters
+            </button>
+          ) : null}
         </div>
       </div>
       <span id="booking-search-status" role="status" aria-live="polite" className="sr-only">
@@ -459,7 +544,7 @@ export function BookingsExplorer({
         ) : loading && !data ? (
           <BookingRowsSkeleton rows={8} />
         ) : data && data.items.length === 0 ? (
-          query.q ? (
+          query.q && !query.status && !query.tour ? (
             <EmptyState
               title="No bookings found"
               description={`No guest, email or booking ID matches "${query.q}".`}
@@ -471,10 +556,7 @@ export function BookingsExplorer({
               title="No bookings found"
               description="No bookings match the selected filters."
               actionLabel="Clear filters"
-              onAction={() => {
-                setSearchInput("");
-                updateQuery({ q: "", status: "", tour: "" });
-              }}
+              onAction={clearFilters}
             />
           )
         ) : (

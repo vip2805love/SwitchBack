@@ -33,4 +33,34 @@ describe("summariseActivity", () => {
     expect(summary.deltaPercent).toBe(-50);
     expect(summary.direction).toBe("down");
   });
+
+  it("compares the two weeks at the end of a longer range", () => {
+    // 21 days: an old quiet week, then a prior week of 7 and a last week of 14.
+    const counts = [0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2];
+    const summary = summariseActivity(days(counts));
+    expect(summary.previousWeekTotal).toBe(7);
+    expect(summary.lastWeekTotal).toBe(14);
+    expect(summary.deltaPercent).toBe(100);
+    expect(summary.lastWeek[0]?.count).toBe(2);
+  });
+
+  it("does not overlap the weeks when fewer than 14 days are sent", () => {
+    const summary = summariseActivity(days([1, 1, 1, 2, 2, 2, 2, 2, 2, 2]));
+    expect(summary.previousWeek).toHaveLength(3);
+    expect(summary.lastWeek).toHaveLength(7);
+    expect(summary.previousWeekTotal).toBe(3);
+    expect(summary.lastWeekTotal).toBe(14);
+  });
+
+  it("shows 0% rather than 'New this week' when both weeks are empty", () => {
+    const summary = summariseActivity(days([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    expect(summary.deltaPercent).toBe(0);
+    expect(summary.direction).toBe("flat");
+  });
+
+  it("returns 0% when both weeks are equal and non-zero", () => {
+    const summary = summariseActivity(days([2, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0]));
+    expect(summary.deltaPercent).toBe(0);
+    expect(summary.direction).toBe("flat");
+  });
 });

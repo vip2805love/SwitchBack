@@ -7,7 +7,9 @@ import type { Booking, Tour } from "@/lib/types";
 
 // Same form, two hosts: drawer (close = back) or its own page
 // (close = bookings list). Success goes to the unfiltered list with
-// ?created=<id> so the confirmation banner shows.
+// ?created=<id> so the confirmation banner shows - a client navigation
+// (replace) in both modes: @modal/[...catchAll] empties the drawer slot for that
+// URL, and BookingsExplorer refetches the list when `created` changes.
 export function NewBookingFlow({
   tours,
   mode,
@@ -20,15 +22,9 @@ export function NewBookingFlow({
   const router = useRouter();
 
   function handleSuccess(booking: Booking) {
-    const target = `/bookings?created=${encodeURIComponent(booking.id)}`;
-    if (mode === "drawer") {
-      // router.push/replace from the drawer doesn't close the modal in
-      // Next 15.5 (tested in Chrome - it just sits there). Hard nav
-      // always works, costs one reload. Revisit if Next fixes this.
-      window.location.assign(target);
-    } else {
-      router.push(target);
-    }
+    // replace, not push: Back should return to where the form was opened
+    // from, not reopen a form that has already been submitted.
+    router.replace(`/bookings?created=${encodeURIComponent(booking.id)}`);
   }
 
   function handleCancel() {

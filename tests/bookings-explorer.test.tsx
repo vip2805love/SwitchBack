@@ -30,8 +30,13 @@ function jsonResponse(body: unknown): Response {
 
 type FetchMock = ReturnType<typeof vi.fn>;
 
+function requestedUrls(fetchMock: FetchMock): URL[] {
+  return fetchMock.mock.calls.map((call) => new URL(String(call[0])));
+}
+
 afterEach(() => {
   nav.paramsString = "";
+  window.history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -107,6 +112,94 @@ describe("BookingsExplorer", () => {
     expect(screen.getByText("Fresh AB Person")).toBeInTheDocument();
   });
 
+  it("keeps a filter click made while the search debounce is still pending", async () => {
+    const fetchMock: FetchMock = vi.fn(async () =>
+      jsonResponse(makeList([makeBooking({ name: "Race Guest" })])),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <BookingsExplorer
+        tours={tours}
+        initialData={makeList([makeBooking()])}
+        initialError={null}
+        createdId={null}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText(/Search guest/), { target: { value: "Race" } });
+    // Click a status tab before the 250ms debounce fires.
+    fireEvent.click(screen.getByRole("tab", { name: /Pending/ }));
+
+    // One list request carrying both the typed search and the status
+    // (the other calls are the per-status count requests for the search).
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    const firstUrl = requestedUrls(fetchMock)[0]!;
+    expect(firstUrl.searchParams.get("q")).toBe("Race");
+    expect(firstUrl.searchParams.get("status")).toBe("Pending");
+    expect(window.location.search).toContain("status=Pending");
+
+    // The old debounce timer must not fire afterwards and wipe the status:
+    // no request may ever go out without a status.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 320));
+    });
+    expect(requestedUrls(fetchMock).every((u) => u.searchParams.has("status"))).toBe(true);
+    expect(window.location.search).toContain("q=Race");
+    expect(window.location.search).toContain("status=Pending");
+  });
+
+  it("clears filters while keeping sorting and pushes a history entry", async () => {
+    nav.paramsString = "q=Maya&status=Pending&sort=oldest";
+    const fetchMock: FetchMock = vi.fn(async () =>
+      jsonResponse(makeList([makeBooking()])),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <BookingsExplorer
+        tours={tours}
+        initialData={makeList([makeBooking()])}
+        initialError={null}
+        createdId={null}
+      />,
+    );
+
+    // Mount sends the count requests for the search; ignore them.
+    const beforeClear = fetchMock.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: /Clear filters/ }));
+
+    await vi.waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(beforeClear));
+    const cleared = requestedUrls(fetchMock)[beforeClear]!;
+    expect(cleared.searchParams.get("q")).toBeNull();
+    expect(cleared.searchParams.get("status")).toBeNull();
+    expect(cleared.searchParams.get("sort")).toBe("oldest");
+    expect(cleared.searchParams.get("page")).toBe("1");
+    // New history entry (not replace), retaining the sort in the URL.
+    expect(window.location.search).toBe("?sort=oldest");
+
+    // Back returns to the filtered view that was on screen before clearing.
+    nav.paramsString = "q=Maya&status=Pending&sort=oldest";
+    window.history.pushState(null, "", "/bookings?q=Maya&status=Pending&sort=oldest");
+    await act(async () => {
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+
+    await vi.waitFor(() =>
+      expect(
+        requestedUrls(fetchMock)
+          .slice(beforeClear + 1)
+          .some(
+            (u) =>
+              u.searchParams.get("q") === "Maya" &&
+              u.searchParams.get("status") === "Pending" &&
+              u.searchParams.get("sort") === "oldest",
+          ),
+      ).toBe(true),
+    );
+    expect(screen.getByLabelText(/Search guest/)).toHaveValue("Maya");
+  });
+
   it("scopes the tab counts to the selected tour, not the global totals", async () => {
     nav.paramsString = "tour=iceland";
     const totals: Record<string, number> = {
@@ -133,10 +226,127 @@ describe("BookingsExplorer", () => {
     );
 
     // Iceland has 6 bookings in the seed: 2 confirmed, 2 pending, 2 cancelled.
-    expect(await screen.findByRole("tab", { name: /All/ })).toHaveTextContent("6");
+    // The tab exists straight away; wait for the scoped counts to land.
+    await vi.waitFor(() =>
+      expect(screen.getByRole("tab", { name: /All/ })).toHaveTextContent("6"),
+    );
     expect(screen.getByRole("tab", { name: /Confirmed/ })).toHaveTextContent("2");
     expect(screen.getByRole("tab", { name: /Pending/ })).toHaveTextContent("2");
     expect(screen.getByRole("tab", { name: /Cancelled/ })).toHaveTextContent("2");
     expect(screen.getByRole("tab", { name: /All/ })).not.toHaveTextContent("36");
+  });
+
+  it("scopes the tab counts to the search, so an empty search shows zeros", async () => {
+    nav.paramsString = "q=viplove";
+    const fetchMock: FetchMock = vi.fn(async () =>
+      // Nothing matches; the API's own counts stay global.
+      jsonResponse(makeList([], { total: 0 })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <BookingsExplorer
+        tours={tours}
+        initialData={makeList([], {
+          total: 0,
+          counts: { All: 36, Confirmed: 24, Pending: 8, Cancelled: 4 },
+        })}
+        initialError={null}
+        createdId={null}
+      />,
+    );
+
+    await vi.waitFor(() =>
+      expect(screen.getByRole("tab", { name: /Pending/ })).toHaveTextContent("0"),
+    );
+    expect(screen.getByRole("tab", { name: /All/ })).toHaveTextContent("0");
+    expect(screen.getByRole("tab", { name: /Pending/ })).not.toHaveTextContent("8");
+    // Every count request carries the search.
+    expect(requestedUrls(fetchMock).every((u) => u.searchParams.get("q") === "viplove")).toBe(true);
+  });
+
+  it("hides Clear filters for a search on its own and shows it once a filter is on", async () => {
+    nav.paramsString = "q=viplove";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(makeList([makeBooking()]))),
+    );
+
+    render(
+      <BookingsExplorer
+        tours={tours}
+        initialData={makeList([makeBooking()])}
+        initialError={null}
+        createdId={null}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: /Clear filters/ })).not.toBeInTheDocument();
+    // The search box keeps its own clear (×) control.
+    expect(screen.getByLabelText(/Search guest/)).toHaveValue("viplove");
+
+    fireEvent.click(screen.getByRole("tab", { name: /Pending/ }));
+    expect(await screen.findByRole("button", { name: /Clear filters/ })).toBeInTheDocument();
+  });
+
+  it("does not send the list request twice for the selected status's count", async () => {
+    const totals: Record<string, number> = { Confirmed: 3, Pending: 2, Cancelled: 1 };
+    const fetchMock: FetchMock = vi.fn(async (url: string) => {
+      const status = new URL(url).searchParams.get("status") ?? "";
+      return jsonResponse(makeList([makeBooking()], { total: totals[status] ?? 6 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <BookingsExplorer
+        tours={tours}
+        initialData={makeList([makeBooking()])}
+        initialError={null}
+        createdId={null}
+      />,
+    );
+
+    // Search and status change together (filter clicked before the debounce).
+    fireEvent.change(screen.getByLabelText(/Search guest/), { target: { value: "viplove" } });
+    fireEvent.click(screen.getByRole("tab", { name: /Pending/ }));
+
+    await vi.waitFor(() =>
+      expect(screen.getByRole("tab", { name: /All/ })).toHaveTextContent("6"),
+    );
+    expect(screen.getByRole("tab", { name: /Confirmed/ })).toHaveTextContent("3");
+    expect(screen.getByRole("tab", { name: /Pending/ })).toHaveTextContent("2");
+    expect(screen.getByRole("tab", { name: /Cancelled/ })).toHaveTextContent("1");
+
+    // 1 list request (Pending) + counts for the other two statuses only.
+    const sent = requestedUrls(fetchMock).map((u) => u.searchParams.get("status"));
+    expect(sent).toHaveLength(3);
+    expect(sent.filter((st) => st === "Pending")).toHaveLength(1);
+    expect(sent).toEqual(expect.arrayContaining(["Pending", "Confirmed", "Cancelled"]));
+  });
+
+  it("takes the selected status's count from the server-rendered list on page load", async () => {
+    nav.paramsString = "q=viplove&status=Pending";
+    const totals: Record<string, number> = { Confirmed: 3, Cancelled: 1 };
+    const fetchMock: FetchMock = vi.fn(async (url: string) => {
+      const status = new URL(url).searchParams.get("status") ?? "";
+      return jsonResponse(makeList([], { total: totals[status] ?? 99 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <BookingsExplorer
+        tours={tours}
+        initialData={makeList([makeBooking()], { total: 2 })}
+        initialError={null}
+        createdId={null}
+      />,
+    );
+
+    await vi.waitFor(() =>
+      expect(screen.getByRole("tab", { name: /All/ })).toHaveTextContent("6"),
+    );
+    expect(screen.getByRole("tab", { name: /Pending/ })).toHaveTextContent("2");
+    const sent = requestedUrls(fetchMock).map((u) => u.searchParams.get("status"));
+    expect(sent.sort()).toEqual(["Cancelled", "Confirmed"]);
   });
 });

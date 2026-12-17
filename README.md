@@ -138,7 +138,7 @@ npm run dev -- --port 3001     # then open http://localhost:3001
 | `npm run api` | Start the supplied mock API (port 4317) |
 | `npm run dev` | App in development mode (http://localhost:3000) |
 | `npm run build` / `npm run start` | Production build / serve |
-| `npm test` | Automated tests — 19 passing (race handling, create success/failure paths, activity maths, validation) |
+| `npm test` | Automated tests — 29 passing (race handling, clear filters, search-scoped tab counts, create success/failure paths, activity maths, validation) |
 | `npm run typecheck` | Strict TypeScript check |
 | `npm run lint` | ESLint |
 
